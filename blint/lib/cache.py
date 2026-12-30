@@ -108,7 +108,9 @@ from blint.logger import LOG
 #
 # 17: node_addon on Node.js addons, the ROCm version read from .data, and
 #     wasm_bytecode_vm with the wasm-tools 2.3 findings.
-CACHE_SCHEMA_VERSION = 17
+#
+# 18: replace on the go_dependencies that a replace directive swapped out.
+CACHE_SCHEMA_VERSION = 18
 DEFAULT_MAX_CACHE_BYTES = 1024 * 1024 * 1024
 # Parse results without a recognized binary_type are not stored: an
 # unrecognized file parses to near-nothing in microseconds, and caching that

@@ -3611,12 +3611,31 @@ def process_dotnet_dependencies(
     return components
 
 
+def _go_module_in_binary(name: str, dep: dict) -> tuple[str, str | None, str | None, list]:
+    """The name, version, hash and properties of the module a Go binary holds.
+
+    Go compiles the replacement of a replaced module, so a replacement by
+    another module version is reported under its own name and version, as
+    govulncheck does. A replacement by a directory is local code that no
+    registry holds: it keeps the module path and has no version, since the
+    required version is not what was compiled. cdxgen reports both the same way.
+    """
+    replace = dep.get("replace")
+    if not replace:
+        return name, dep.get("version"), dep.get("hash"), []
+    replaced = f"{name}@{dep['version']}" if dep.get("version") else name
+    properties = [Property(name="internal:go_replaces", value=replaced)]
+    if replace.get("version") in (None, "", "(devel)"):
+        return name, None, None, properties
+    return replace["name"], replace["version"], replace.get("hash"), properties
+
+
 def process_go_dependencies(go_deps: dict[str, dict]) -> list[Component]:
     """
     Process the go dependencies metadata extracted for binary overlays
 
     Args:
-        go_deps (dict[str, str]): dependencies metadata
+        go_deps (dict[str, dict]): dependencies metadata
 
     Returns:
         list: New component list
@@ -3627,19 +3646,20 @@ def process_go_dependencies(go_deps: dict[str, dict]) -> list[Component]:
     # This would make this compatible with cdxgen and depscan
     # See https://github.com/CycloneDX/cdxgen/issues/897
     for k, v in go_deps.items():
+        name, version, v_hash, properties = _go_module_in_binary(k, v)
+        version_suffix = f"@{version}" if version else ""
         # See #83
         # purl specification uses namespace hack for go to make this identifier use slash
-        purl = f"""pkg:golang/{k.lower()}@{v.get("version")}"""
         comp = Component(
             type=Type.library,
-            name=k,
-            version=v.get("version"),
-            purl=purl,
+            name=name,
+            version=version,
+            purl=f"pkg:golang/{name.lower()}{version_suffix}",
             scope=Scope.required,
-            evidence=create_component_evidence(k, 1.0),
+            evidence=create_component_evidence(name, 1.0),
         )
         hash_content = ""
-        if v_hash := v.get("hash"):
+        if v_hash:
             try:
                 hash_content = codecs.encode(
                     base64.b64decode(v_hash.removeprefix("h1:"), validate=True),
@@ -3649,7 +3669,9 @@ def process_go_dependencies(go_deps: dict[str, dict]) -> list[Component]:
                 hash_content = str(v_hash.removeprefix("h1:"))
         if hash_content:
             comp.hashes = [Hash(alg=HashAlg.SHA_256, content=hash_content)]
-        comp.bom_ref = RefType(f"""pkg:golang/{k}@{v.get("version")}""")
+        if properties:
+            comp.properties = properties
+        comp.bom_ref = RefType(f"pkg:golang/{name}{version_suffix}")
         components.append(comp)
     return components
 

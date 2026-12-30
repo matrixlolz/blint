@@ -1050,6 +1050,14 @@ def parse_go_toolchain_version(build_info_bytes: bytes) -> str | None:
     return version
 
 
+def _go_module_fields(fields: list[str]) -> dict[str, str | None]:
+    """The version and hash columns of a split ``dep`` or ``=>`` line."""
+    return {
+        "version": fields[1] if len(fields) > 1 else None,
+        "hash": fields[2] if len(fields) == 3 and fields[2].startswith("h1:") else None,
+    }
+
+
 def _parse_go_modinfo(modinfo_text: str, deps: dict, formulation: dict) -> None:
     """Parse the framing-stripped modinfo text into deps and formulation.
 
@@ -1059,11 +1067,15 @@ def _parse_go_modinfo(modinfo_text: str, deps: dict, formulation: dict) -> None:
     ``mod``/``dep`` carry up to three tab-separated columns (name, version,
     hash) and only the *name* becomes ``module``/a deps key — the version
     and hash are real data, not part of the identity. ``build`` settings are
-    cut at the first ``=`` so values like ``a=b,c=d`` survive whole.
-    Unrecognised or empty lines (including ``=>`` replacement lines) are
-    ignored, as go's own printer-strictness is not blint's concern.
+    cut at the first ``=`` so values like ``a=b,c=d`` survive whole. A ``=>``
+    line names the module that a replace directive put in place of the ``dep``
+    line right before it, and is kept on that dependency as ``replace``.
+    Unrecognised or empty lines are ignored, as go's own printer-strictness
+    is not blint's concern.
     """
+    last_dep: dict | None = None
     for line in modinfo_text.split("\n"):
+        replaced_dep, last_dep = last_dep, None
         if line.startswith("path\t"):
             value = line[len("path\t") :]
             if value:
@@ -1075,12 +1087,11 @@ def _parse_go_modinfo(modinfo_text: str, deps: dict, formulation: dict) -> None:
         elif line.startswith("dep\t"):
             fields = line[len("dep\t") :].split("\t")
             if fields[0]:
-                deps[fields[0]] = {
-                    "version": fields[1] if len(fields) > 1 else None,
-                    "hash": fields[2]
-                    if len(fields) == 3 and fields[2].startswith("h1:")
-                    else None,
-                }
+                last_dep = deps[fields[0]] = _go_module_fields(fields)
+        elif line.startswith("=>\t"):
+            fields = line[len("=>\t") :].split("\t")
+            if replaced_dep is not None and fields[0]:
+                replaced_dep["replace"] = {"name": fields[0], **_go_module_fields(fields)}
         elif line.startswith("build\t"):
             key, sep, value = line[len("build\t") :].partition("=")
             if sep and key:
@@ -1099,16 +1110,18 @@ def _parse_go_buildinfo_text(build_info_str: str, deps: dict, formulation: dict)
     onto the path, the version and hash glue onto the module name), so they
     stay absent rather than arrive wrong.
     """
+    last_dep: dict | None = None
     for line in build_info_str.split("\n"):
+        replaced_dep, last_dep = last_dep, None
         if line.startswith("dep "):
             fields = line.removeprefix("dep ").split(" ")
             if fields[0]:
-                deps[fields[0]] = {
-                    "version": fields[1] if len(fields) > 1 else None,
-                    "hash": fields[2]
-                    if len(fields) == 3 and fields[2].startswith("h1:")
-                    else None,
-                }
+                last_dep = deps[fields[0]] = _go_module_fields(fields)
+        elif line.startswith("=> "):
+            # A directory may hold spaces; the version and hash columns cannot.
+            fields = line.removeprefix("=> ").rsplit(" ", 2)
+            if replaced_dep is not None and fields[0]:
+                replaced_dep["replace"] = {"name": fields[0], **_go_module_fields(fields)}
         elif line.startswith("build "):
             key, sep, value = line.removeprefix("build ").partition("=")
             if sep and key:
@@ -1117,7 +1130,7 @@ def _parse_go_buildinfo_text(build_info_str: str, deps: dict, formulation: dict)
 
 def parse_go_buildinfo(
     parsed_obj: lief.Binary,
-) -> tuple[dict[str, dict[str, str | None]], dict[str, str]]:
+) -> tuple[dict[str, dict], dict[str, str]]:
     """Parse the go build info blob to extract go dependencies and identity fields.
 
     The primary read is at the byte level, exactly as go/src/debug/buildinfo
